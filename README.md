@@ -66,32 +66,83 @@ The application runs on `http://localhost:3000`
 ## Project Structure
 
 ```
-â”œâ”€â”€ server.js                 # Express app & main routes
-â”œâ”€â”€ db.js                     # PostgreSQL connection
-â”œâ”€â”€ authentication.js         # Auth logic
-â”œâ”€â”€ isLoggedIn.js            # Auth middleware
-â”œâ”€â”€ utility-file.js          # Helper functions
-â”œâ”€â”€ package.json
-â”‚
-â”œâ”€â”€ views/                   # 25+ EJS templates
-â”‚   â”œâ”€â”€ login.ejs
-â”‚   â”œâ”€â”€ studentProfile.ejs
-â”‚   â”œâ”€â”€ instructorProfile.ejs
-â”‚   â””â”€â”€ ...
-â”‚
-â”œâ”€â”€ public/                  # Static assets
-â”‚   â”œâ”€â”€ images/
-â”‚   â””â”€â”€ bgImage/
-â”‚
-â”œâ”€â”€ uploads/                 # User submissions (gitignored)
-â”‚
-â””â”€â”€ Database (SQL)
-    â”œâ”€â”€ schema.sql
-    â”œâ”€â”€ functions.sql
-    â”œâ”€â”€ procedures.sql
-    â”œâ”€â”€ triggers.sql
-    â””â”€â”€ insertion.sql
-```
+learnflow/
+│
+├── 📄 server.js                    # Main Express application entry point
+├── 📄 db.js                        # PostgreSQL connection pool
+├── 📄 authentication.js            # User login/registration logic
+├── 📄 isLoggedIn.js               # Route protection middleware
+├── 📄 utility-file.js             # Helper functions (ID generators)
+├── 📄 profileUpdateRouter.js       # User profile update routes
+│
+├── 📦 package.json                # Dependencies & project metadata
+├── 📦 package-lock.json           # Dependency lock file
+│
+├── 📝 .gitignore                  # Git ignore rules
+├── 📝 .env.example                # Environment variables template
+├── 📝 README.md                   # Project documentation
+│
+├── 🗄️ SQL Database Files
+│   ├── schema (1).sql             # Table definitions & constraints
+│   ├── function.sql               # Stored functions (analytics)
+│   ├── procedures.sql             # Stored procedures
+│   ├── triggers.sql               # Database triggers (validation)
+│   └── Insertion.sql              # Seed/sample data
+│
+├── 📂 views/                      # EJS Server-rendered templates (25+ files)
+│   ├── homepage.ejs
+│   ├── login.ejs
+│   ├── register.ejs
+│   ├── logout.ejs
+│   ├── invalidLogin.ejs
+│   ├── invalidRegister.ejs
+│   ├── studentProfile.ejs
+│   ├── instructorProfile.ejs
+│   ├── assignmentsForStudents.ejs
+│   ├── assignmentsForInstructors.ejs
+│   ├── evaluateAssignment.ejs
+│   ├── addAssignment.ejs
+│   ├── submitAssignment.ejs
+│   ├── courseDetails.ejs
+│   ├── courseAssignments.ejs
+│   ├── fields.ejs
+│   ├── fieldCourses.ejs
+│   ├── searchCourses.ejs
+│   ├── chapter.ejs
+│   ├── topratedCourses.ejs
+│   ├── topratedFields.ejs
+│   ├── topratedInstructors.ejs
+│   ├── topRatedStudents.ejs
+│   ├── statistics.ejs
+│   ├── topCoursesByRevenue.ejs
+│   ├── topCoursesByStudentNumbers.ejs
+│   ├── topCoursesByStudentPerformance.ejs
+│   ├── premiumInstructorCourse.ejs
+│   ├── premiumStudentCourse.ejs
+│   ├── payment.ejs
+│   └── add/
+│
+├── 📂 public/                     # Static assets (served to browser)
+│   ├── 🖼️ images/                # Category & UI icons
+│   │   ├── development.jpg
+│   │   ├── design.jpg
+│   │   ├── IT.jpg
+│   │   ├── business.jpg
+│   │   ├── personal.jpg
+│   │   └── ... (more UI assets)
+│   │
+│   └── 🎨 bgImage/               # Background & profile images
+│       ├── homepage.avif
+│       ├── homepage2.avif
+│       ├── homepage3.avif
+│       ├── loginpage.avif
+│       ├── mainpage/
+│       ├── insprofile.jpg
+│       ├── stdprofile.jpg
+│       ├── profile.jpg
+│       └── ... (more backgrounds)
+│
+└── 📂 node_modules/               # Dependencies (gitignored)```
 
 ## API Routes
 
