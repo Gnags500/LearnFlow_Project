@@ -2,6 +2,10 @@
 
 A backend system for managing educational platforms with multi-user support, course management, and assignment workflows.
 
+**Live demo:** [learnflow-project-lp1e.onrender.com](https://learnflow-project-lp1e.onrender.com/)
+
+> Hosted on a free plan, so the first visit may take about a minute to load.
+
 ## Overview
 
 This project implements a full-featured learning management system with support for student and instructor workflows. Built with **Node.js, Express.js, and PostgreSQL**, it demonstrates practical backend architecture including database design, session management, file uploads, and role-based access control.
@@ -9,7 +13,7 @@ This project implements a full-featured learning management system with support 
 ## Quick Start
 
 ### Prerequisites
-- Node.js (v14+)
+- Node.js (v20.19+)
 - PostgreSQL (v12+)
 - npm
 
@@ -256,4 +260,4 @@ npm test
 
 ---
 
-**Status:** Learning project | **Version:** 1.0.0 | **Node:** v14+ | **Built with:** Express.js & PostgreSQL
+**Status:** Learning project | **Version:** 1.0.0 | **Node:** v20.19+ | **Built with:** Express.js & PostgreSQL
