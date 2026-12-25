@@ -9,7 +9,6 @@ const { authenticateUserByEmailAndPassword } = require("./authentication");
 const pool = require("./db");
 const session = require('express-session');
 const isAuthenticated = require("./isLoggedIn");
-const cheerio = require('cheerio');
 
 
 async function generate_user_id() {
@@ -67,16 +66,14 @@ async function generatePaymentID() {
 }
 
 async function extractSrcFromIframe(linkToResource) {
-  const $ = cheerio.load(linkToResource);
-  console.log($('iframe').attr('src'));
-  return $('iframe').attr('src');
+  const text = String(linkToResource || '').trim();
+  const match = text.match(/<iframe[^>]*\ssrc=["']([^"']+)["']/i);
+  return match ? match[1].replace(/&amp;/g, '&') : text;
 }
 
 async function generateRatingId() {
   try {
-    const client = await pool.connect();
-
-    const result = await client.query('SELECT generate_rating_id() ');
+    const result = await pool.query('SELECT generate_rating_id()');
 
     const ratingId = result.rows[0].generate_rating_id;
     console.log("in the function of rating");

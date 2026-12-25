@@ -22,7 +22,7 @@ CREATE TABLE Users (
     Last_Name VARCHAR(50) NOT NULL,
     Date_of_Birth DATE,
     Email VARCHAR(100) UNIQUE NOT NULL,
-    Pass VARCHAR(25) NOT NULL,
+    Pass VARCHAR(255) NOT NULL, -- bcrypt hash
     Is_Student BOOLEAN NOT NULL,
     Is_Instructor BOOLEAN NOT NULL,
     CHECK (

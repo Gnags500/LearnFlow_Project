@@ -203,7 +203,7 @@ Complex multi-step database operations for enrollment, grading, and payment work
 
 Environment variables (.env):
 ```env
-Port=3000
+PORT=3000
 DB_USER=postgres
 DB_PASSWORD=your_password
 DB_HOST=localhost
@@ -214,6 +214,11 @@ NODE_ENV=development
 ```
 
 See `.env.example` for all available options.
+
+### Maintenance commands
+
+- `npm run migrate-passwords` - run once after importing an older database; replaces plain-text passwords with bcrypt hashes
+- `npm run reset-password -- user@example.com` - gives one user a new random password
 
 ## Development
 

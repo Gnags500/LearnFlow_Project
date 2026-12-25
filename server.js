@@ -1,11 +1,16 @@
+require("dotenv").config();
 const express = require("express");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 const app = express();
-const Port = process.env.Port || 3000;
+const Port = process.env.PORT || 3000;
 const bodyParser = require("body-parser");
 const { generateUserID, generateRatingId } = require("./utility-file");
 const {generatePaymentID}= require("./utility-file");// extractSrcFromIframe
 const {extractSrcFromIframe}= require("./utility-file");
-const{ authenticateUserByEmailAndPassword}= require("./authentication");
+const { authenticateUserByEmailAndPassword, hashPassword } = require("./authentication");
+const { getCourseRole, requireCourseRole } = require("./permissions");
 const pool = require("./db"); 
 const session =require('express-session');
 const isAuthenticated=require("./isLoggedIn");
@@ -15,31 +20,109 @@ const { generate_instructor_id } = require('./utility-file');
 const { generate_course_id } = require('./utility-file');
 const {generateRatingID}=require('./utility-file');
 const multer = require('multer');
+const helmet = require('helmet');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
+const uploadsDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true }); // not in git, so create it on a new server
+
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-      cb(null, 'uploads/'); 
+      cb(null, uploadsDir); 
   },
   filename: function (req, file, cb) {
-      cb(null, Date.now() + '-' + file.originalname); 
+      cb(null, Date.now() + '-' + file.originalname.replace(/[^\w.() -]/g, '_').slice(-150)); 
   }
 });
 
-const upload = multer({ storage: storage });
+const upload = multer({
+  storage: storage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
+  fileFilter: (req, file, cb) => cb(null, path.extname(file.originalname).toLowerCase() === '.pdf')
+});
 
-// Serve uploaded files from the 'uploads' directory
-app.use('/uploads', express.static('uploads'));
+const sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret && process.env.NODE_ENV === 'production') {
+  throw new Error('SESSION_SECRET must be set in production.');
+}
 
 //const profileUpdateRouter = require("./profileUpdateRouter");
+
+const isProduction = process.env.NODE_ENV === 'production';
+
+// Security headers: only load scripts and styles from the sites the pages use.
+const styleAndScriptHosts = ['https://cdn.jsdelivr.net', 'https://stackpath.bootstrapcdn.com', 'https://code.jquery.com'];
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      scriptSrc: ["'self'", "'unsafe-inline'", ...styleAndScriptHosts],
+      scriptSrcAttr: ["'unsafe-inline'"], // some pages use onclick="..."
+      styleSrc: ["'self'", "'unsafe-inline'", ...styleAndScriptHosts],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      frameSrc: ['https:'], // embedded course videos
+      upgradeInsecureRequests: isProduction ? [] : null
+    }
+  },
+  strictTransportSecurity: isProduction,
+  // YouTube refuses to play embedded videos when no referrer is sent.
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' }
+}));
 
 app.set("view engine", "ejs");
 app.use(express.static('public'));
 app.use(bodyParser.urlencoded({ extended: false }));
+app.set('trust proxy', 1); // the hosting service handles HTTPS in front of the app
 app.use(session({
-  secret: 'your-secret-key',
+  secret: sessionSecret || crypto.randomBytes(32).toString('hex'),
   resave: false,
-  saveUninitialized: true
+  saveUninitialized: false,
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production'
+  }
 }));
 
+// Submitted files can be opened only by the student who submitted them
+// and the instructor of that course.
+app.get('/uploads/:fileName', isAuthenticated, async (req, res) => {
+  try {
+    const { rows } = await pool.query(`
+      SELECT s.Submission_File
+      FROM Assignment_Submission s
+      JOIN Assignment a ON s.Assignment_ID = a.Assignment_ID
+      JOIN Course c ON a.Course_ID = c.Course_ID
+      LEFT JOIN Student st ON s.Student_ID = st.Student_ID
+      LEFT JOIN Instructor i ON c.Instructor_ID = i.Instructor_ID
+      WHERE s.Submission_File = $1 AND (st.User_ID = $2 OR i.User_ID = $2)
+    `, [req.params.fileName, req.session.userId]);
+
+    if (rows.length === 0) {
+      return res.status(404).send("File not found.");
+    }
+    res.download(rows[0].submission_file, { root: uploadsDir }, (error) => {
+      if (error && !res.headersSent) res.status(404).send("File not found.");
+    });
+  } catch (error) {
+    console.error("Error downloading file:", error);
+    res.status(500).send("An error occurred while downloading the file.");
+  }
+});
+
+// Slows down password guessing: 10 failed logins per account every 15 minutes.
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip)}|${String(req.body.email).toLowerCase()}`,
+  message: "Too many failed logins. Please try again in 15 minutes."
+});
+
+// Stops scripts from creating large numbers of accounts.
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 30,
+  message: "Too many registrations. Please try again later."
+});
 
 app.get("/", async (req, res) => {
   res.render("homepage");
@@ -52,18 +135,23 @@ else
   res.render("login");
 });
 
-app.post("/users/login", async (req, res) => {
+app.post("/users/login", loginLimiter, async (req, res) => {
 
   const { email, password } = req.body;
   const user = await authenticateUserByEmailAndPassword(email, password);
 
   if (user) {
-    req.session.userId = user.user_id;
-    // res.send("user logged in successfully");
-    res.redirect("/profile");
-    console.log("user logged in successfully");
+    // Start a fresh session on login so an old session ID cannot be reused.
+    req.session.regenerate((error) => {
+      if (error) {
+        console.error("Error starting session:", error);
+        return res.status(500).send("An error occurred during login.");
+      }
+      req.session.userId = user.user_id;
+      res.redirect("/profile");
+    });
   } else {
-    res.render("invalidLogin", { errorMessage: "Invalid email or password" });
+    res.status(401).render("invalidLogin", { errorMessage: "Invalid email or password" });
   }
 });
 
@@ -89,7 +177,8 @@ app.get("/users/register", async (req, res) => {
 
 
 
-app.post("/users/register", async (req, res) => {
+app.post("/users/register", registerLimiter, async (req, res) => {
+  let client;
   //const { First_Name, Last_Name, Date_of_Birth, Email, Pass, User_Type, Bank_Account } = req.body;  
   
   //  
@@ -118,13 +207,20 @@ app.post("/users/register", async (req, res) => {
   if (errors.length > 0) {
     return res.render("invalidRegister", { errors: errors });
   }
+  if (typeof Pass !== 'string' || Pass.length < 8 || !['student', 'instructor'].includes(User_Type)) {
+    return res.status(400).send("A valid user type and a password of at least 8 characters are required.");
+  }
+
+  // A transaction must run on one connection, not on the shared pool.
+  client = await pool.connect();
+  await client.query('BEGIN');
   
   //let User_ID;
     //await pool.query('CALL register_user($1, $2, $3, $4, $5, $6, $7,$8)', [First_Name, Last_Name, Date_of_Birth, Email, Pass, User_Type, Bank_Account,User_ID]);
 
     const User_ID = await generate_user_id();
        const insertUserQuery = "INSERT INTO Users ( User_id,First_Name, Last_Name, Date_of_Birth, Email, Pass, Is_Student, Is_Instructor) VALUES ( $1,$2, $3, $4, $5, $6, $7,$8)";
-       await pool.query(insertUserQuery, [User_ID, First_Name, Last_Name, Date_of_Birth, Email, Pass, User_Type === 'student', User_Type === 'instructor']);
+       await client.query(insertUserQuery, [User_ID, First_Name, Last_Name, Date_of_Birth, Email, await hashPassword(Pass), User_Type === 'student', User_Type === 'instructor']);
   
 
       if (User_Type === 'student') {
@@ -134,29 +230,31 @@ app.post("/users/register", async (req, res) => {
        console.log(User_ID);
        console.log(Student_ID);
         const insertStudentQuery = "INSERT INTO Student ( student_id,Profile_Points, User_ID) VALUES ( $1,$2,$3 )";
-        await pool.query(insertStudentQuery, [ Student_ID,0, User_ID]);
+        await client.query(insertStudentQuery, [ Student_ID,0, User_ID]);
       } else if (User_Type === 'instructor') {
         const Instructor_ID = await generate_instructor_id();
         console.log(User_ID);
         console.log(Instructor_ID);
-        const insertInstructorQuery = "INSERT INTO Instructor (Instructor_ID, Joining_Date, Bank_Account, User_ID) VALUES ( CURRENT_DATE, $1, $2,$3)";
-        await pool.query(insertInstructorQuery, [Instructor_ID, Bank_Account, User_ID]);
+        const insertInstructorQuery = "INSERT INTO Instructor (Instructor_ID, Joining_Date, Bank_Account, User_ID) VALUES ( $1, CURRENT_DATE, $2,$3)";
+        await client.query(insertInstructorQuery, [Instructor_ID, Bank_Account, User_ID]);
       }
   
-      await pool.query('COMMIT');
+      await client.query('COMMIT');
   
      // res.send('User registered successfully!');
      res.redirect("/users/login");
   } catch (error) {
-    await pool.query('ROLLBACK');
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error("Error occurred during user registration:", error);
 
     if (error.code === '23505' && error.constraint === 'users_email_key') {
       const errorMessage = "This email is already registered.";
-      return res.render("register", { errorMessage });
+      return res.render("invalidRegister", { errors: [errorMessage] });
     } else {
       return res.status(500).send('An error occurred during user registration.');
     }
+  } finally {
+    if (client) client.release();
   }
 });
 
@@ -206,11 +304,9 @@ app.get("/profile", async (req, res) => {
     }
 
     if (isStudent) {
-      console.log(user);
       res.render("studentProfile", { user, profileDetails, courses });
       
     } else if (isInstructor) {
-      console.log(user);
       res.render("instructorProfile", { user, profileDetails, courses, fieldNames });
     }
   } catch (error) {
@@ -315,7 +411,7 @@ app.get("/course/:courseId/details", async (req, res) => {
 });
 ;
 
-app.get("/course/:courseId/premium", async (req, res) => {
+app.get("/course/:courseId/premium", requireCourseRole("student", "instructor"), async (req, res) => {
   try {
     const userId = req.session.userId;
 
@@ -388,7 +484,14 @@ app.post("/submit-rating", isAuthenticated, async (req, res) => {
   try {
     const userId = req.session.userId;
     const courseId = req.body.courseId;
-    const rating = req.body.rating;
+    const rating = Number(req.body.rating);
+
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      return res.status(400).send("Rating must be from 1 to 5.");
+    }
+    if (await getCourseRole(userId, courseId) !== "student") {
+      return res.status(403).send("Only students enrolled in this course can rate it.");
+    }
 
     const existingRatingQuery = "SELECT rating_id FROM Course_Ratings WHERE User_ID = $1 AND Course_ID = $2";
     const existingRatingResult = await pool.query(existingRatingQuery, [userId, courseId]);
@@ -417,7 +520,7 @@ app.post("/submit-rating", isAuthenticated, async (req, res) => {
 
 
 
-app.get('/course/:courseId/chapter/:chapterId', async (req, res) => {
+app.get('/course/:courseId/chapter/:chapterId', requireCourseRole('student', 'instructor'), async (req, res) => {
   try {
     const userId = req.session.userId;
     const userQuery = "SELECT * FROM Users WHERE User_ID = $1";
@@ -429,6 +532,9 @@ app.get('/course/:courseId/chapter/:chapterId', async (req, res) => {
     const user = users[0];
     //const courseId = req.params.courseId;
     const { courseId, chapterId } = req.params;
+    if (!(await chapterBelongsToCourse(chapterId, courseId))) {
+      return res.status(404).send("Chapter not found.");
+    }
     const materialsQuery = "SELECT * FROM Course_Materials WHERE Chapter_ID = $1";
     const { rows: materials } = await pool.query(materialsQuery, [chapterId]);
     res.render('chapter', { materials, courseId, chapterId,user });
@@ -440,7 +546,7 @@ app.get('/course/:courseId/chapter/:chapterId', async (req, res) => {
 
 
 
-app.post("/course/:courseId/addChapter", async (req, res) => {
+app.post("/course/:courseId/addChapter", requireCourseRole("instructor"), async (req, res) => {
  try {
   const userId = req.session.userId;
   const userQuery = "SELECT * FROM Users WHERE User_ID = $1";
@@ -466,14 +572,24 @@ app.post("/course/:courseId/addChapter", async (req, res) => {
  }
 });
 
-app.post("/course/:courseId/chapter/:chapterId/addMaterial", async (req, res) => {
+async function chapterBelongsToCourse(chapterId, courseId) {
+  const { rows } = await pool.query("SELECT 1 FROM Course_Chapters WHERE Chapter_ID = $1 AND Course_ID = $2", [chapterId, courseId]);
+  return rows.length > 0;
+}
+
+app.post("/course/:courseId/chapter/:chapterId/addMaterial", requireCourseRole("instructor"), async (req, res) => {
   try {
     const { material_description,material_type,link_to_resource} = req.body;
     const courseId = req.params.courseId;
     const chapterId = req.params.chapterId;
-    console.log(material_description,material_type,link_to_resource);
+    if (!(await chapterBelongsToCourse(chapterId, courseId))) {
+      return res.status(404).send("Chapter not found.");
+    }
+    // Accepts an embed code (<iframe src="...">) or a plain link.
     const src = await extractSrcFromIframe(link_to_resource);
-    //console.log("the retrieved link is $1",src);
+    if (!/^https?:\/\//i.test(src) || !['pdf', 'video'].includes(material_type)) {
+      return res.status(400).send("Please enter a valid http(s) link or embed code.");
+    }
  
     const materialIdQuery = "SELECT COUNT(*) FROM Course_Materials ";
     const result = await pool.query(materialIdQuery);
@@ -491,35 +607,6 @@ app.post("/course/:courseId/chapter/:chapterId/addMaterial", async (req, res) =>
   } catch (error) {
     console.error("Error adding material to chapter:", error);
     res.status(500).send("An error occurred while adding material to chapter.");
-  }
-});
-
-app.get("/course/:courseId/chapter/:chapterId", async (req, res) => {
-  try {
-    const userId= req.session.userId;
-    const userquery="select * users from user_id=$1";
-    const users= await pool.query(userId);
-    const user=users[0];
-      const { courseId, chapterId } = req.params;
-      if (!courseId || !chapterId) {
-        return res.status(400).send('Missing required parameters');
-      }
-  
-
-      const chapterQuery = "SELECT * FROM Course_Chapters WHERE Course_ID = $1 AND Chapter_ID = $2";
-      const { rows: chapters } = await pool.query(chapterQuery, [courseId, chapterId]);
-      const chapter = chapters[0];
-      if (!chapter) {
-          return res.status(404).send("Chapter not found.");
-      }
-
-      const materialsQuery = "SELECT * FROM Course_Materials WHERE Chapter_ID = $1";
-      const { rows: materials } = await pool.query(materialsQuery, [chapterId]);
-
-      res.render("chapter", { user, chapter, materials });
-  } catch (error) {
-      console.error("Error fetching chapter materials:", error);
-      res.status(500).send("An error occurred while fetching chapter materials.");
   }
 });
 
@@ -545,6 +632,9 @@ app.post("/profile/addCourse", async (req, res) => {
       WHERE u.user_id = $1`;
       
     const { rows: insIds } = await pool.query(instructorQuery, [userId]);
+    if (insIds.length === 0) {
+      return res.status(403).send("Only instructors can add courses.");
+    }
     const instructorId = insIds[0].instructor_id;
     
     const fieldQuery = "SELECT field_id FROM field WHERE field_name = $1"; 
@@ -563,8 +653,8 @@ app.post("/profile/addCourse", async (req, res) => {
     
     res.redirect(`/course/${Course_ID}/details`);
   } catch (error) {
-    console.log("An error occurred:", error);
-    res.status(500).send(error);
+    console.error("Error adding course:", error);
+    res.status(500).send("An error occurred while adding the course.");
   }
 });
 
@@ -582,7 +672,6 @@ app.get('/search', async (req, res) => {
       GROUP BY c.course_id
       ORDER BY average_rating DESC NULLS LAST;`;
     const { rows: courses } = await pool.query(query, [`%${searchTerm}%`]);
-    console.log(courses);
     res.render("searchCourses", { courses });
   } catch (error) {
     console.error("Error searching course :", error);
@@ -631,24 +720,34 @@ app.get("/payment", isAuthenticated, async (req, res) => {
 
 
 app.post("/payment", isAuthenticated, async (req, res) => {
+  let client;
   try {
     const { paymentMethod, courseId } = req.body;
     const userId = req.session.userId;
-    await pool.query('BEGIN');
 
     const stdquery = "SELECT * FROM STUDENT WHERE USER_ID = $1";
     const { rows } = await pool.query(stdquery, [userId]);
+    if (rows.length === 0) {
+      return res.status(403).send("Only students can enroll in courses.");
+    }
     const studentId = rows[0].student_id;
     const paymentId = await generatePaymentID();
+
+    // Payment and enrollment are saved together or not at all.
+    client = await pool.connect();
+    await client.query('BEGIN');
     const paymentQuery = "INSERT INTO Payment (Payment_ID, Payment_Method, Payment_Time, Student_ID, Course_ID) VALUES ($1, $2, CURRENT_TIMESTAMP, $3, $4)";
-    await pool.query(paymentQuery, [paymentId, paymentMethod, studentId, courseId]);
+    await client.query(paymentQuery, [paymentId, paymentMethod, studentId, courseId]);
     const enrollQuery = "INSERT INTO Enroll (Student_ID, Course_ID, Enrollment_Date) VALUES ($1, $2, CURRENT_DATE)";
-    await pool.query(enrollQuery, [studentId, courseId]);
-    await pool.query('COMMIT');
+    await client.query(enrollQuery, [studentId, courseId]);
+    await client.query('COMMIT');
     res.redirect(`/course/${courseId}/premium`);
   } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error("Error processing payment:", error);
     res.status(500).send("An error occurred while processing the payment.");
+  } finally {
+    if (client) client.release();
   }
 });
 
@@ -742,7 +841,7 @@ app.get("/statistics",async(req,res)=>{
 
 
 
-app.get("/course/:courseId/assignments", async (req, res) => {
+app.get("/course/:courseId/assignments", requireCourseRole("student", "instructor"), async (req, res) => {
   try {
     const courseId = req.params.courseId;
     const userId = req.session.userId;
@@ -772,7 +871,6 @@ app.get("/course/:courseId/assignments", async (req, res) => {
           JOIN Assignment_Submission s ON a.Assignment_ID = s.Assignment_ID
           WHERE a.Course_ID = $1 AND s.Student_ID = $2 AND s.Grade IS NOT NULL
       `, [courseId, studentId]);
-       console.log(assignmentsNotSubmitted.rows);
           res.render("assignmentsforStudents", { courseId, assignments: assignmentsNotSubmitted.rows,gradedAssignments: gradedAssignments.rows});
         } else {
           res.status(404).send("Student not found");
@@ -798,21 +896,22 @@ app.get("/course/:courseId/assignments", async (req, res) => {
   }
 });
 
-app.get("/course/:courseId/assignment/:assignmentId/submit", (req, res) => {
+app.get("/course/:courseId/assignment/:assignmentId/submit", requireCourseRole("student"), (req, res) => {
   res.render("submitAssignment", { courseId: req.params.courseId, assignmentId: req.params.assignmentId });
 });
 
-app.post("/course/:courseId/assignment/:assignmentId/submit", upload.single('submissionFile'), async (req, res) => {
+app.post("/course/:courseId/assignment/:assignmentId/submit", requireCourseRole("student"), upload.single('submissionFile'), async (req, res) => {
   try {
     const userId = req.session.userId;
     const assignmentId = parseInt(req.params.assignmentId);  
     const submissionDate = new Date();
     const submissionFile = req.file; 
-    console.log("user is $1", userId);
-    console.log("assignmentid is $1", assignmentId);
-    console.log("submissionfile is $1", submissionFile);
-    if (!userId || !assignmentId || !submissionFile) {
-      throw new Error("Missing required parameters.");
+    if (!submissionFile) {
+      return res.status(400).send("Please choose a PDF file to submit.");
+    }
+    const assignment = await pool.query("SELECT 1 FROM Assignment WHERE Assignment_ID = $1 AND Course_ID = $2", [assignmentId, req.params.courseId]);
+    if (assignment.rows.length === 0) {
+      return res.status(404).send("Assignment not found.");
     }
     const studentQuery = "SELECT student_id FROM student WHERE user_id = $1";
     const students = await pool.query(studentQuery, [userId]);
@@ -841,9 +940,22 @@ app.post("/course/:courseId/assignment/:assignmentId/submit", upload.single('sub
 //   }
 // });
 
-app.post("/course/:courseId/assignment/:assignmentId/evaluate", async (req, res) => {
+app.post("/course/:courseId/assignment/:assignmentId/evaluate", requireCourseRole("instructor"), async (req, res) => {
   try {
-    await pool.query("UPDATE Assignment_Submission SET grade = $1 WHERE submission_id = $2", [req.body.grade, req.body.submissionId]);
+    const grade = parseFloat(req.body.grade);
+    if (!(grade >= 0 && grade <= 10)) {
+      return res.status(400).send("Grade must be from 0 to 10.");
+    }
+    // The submission must belong to this course, not just any course.
+    const result = await pool.query(`
+      UPDATE Assignment_Submission s SET Grade = $1
+      FROM Assignment a
+      WHERE s.Assignment_ID = a.Assignment_ID
+        AND s.Submission_ID = $2 AND a.Assignment_ID = $3 AND a.Course_ID = $4
+    `, [grade, req.body.submissionId, req.params.assignmentId, req.params.courseId]);
+    if (result.rowCount === 0) {
+      return res.status(404).send("Submission not found.");
+    }
     res.redirect(`/course/${req.params.courseId}/assignments`);
   } catch (error) {
     console.error("Error evaluating submissions:", error);
@@ -851,11 +963,11 @@ app.post("/course/:courseId/assignment/:assignmentId/evaluate", async (req, res)
   }
 });
 
-app.get("/course/:courseId/addAssignment", (req, res) => {
+app.get("/course/:courseId/addAssignment", requireCourseRole("instructor"), (req, res) => {
   res.render("addAssignment", { courseId: req.params.courseId });
 });
 
-app.post("/course/:courseId/addAssignment", async (req, res) => {
+app.post("/course/:courseId/addAssignment", requireCourseRole("instructor"), async (req, res) => {
   try {
     await pool.query("INSERT INTO Assignment (Course_ID, Assignment_Name, Description) VALUES ($1, $2, $3)", 
                    [req.params.courseId, req.body.title, req.body.description]);
@@ -866,7 +978,7 @@ app.post("/course/:courseId/addAssignment", async (req, res) => {
   }
 });
 
-app.get("/course/:courseId/getTopRatedStudentInCourse", async (req, res) => {
+app.get("/course/:courseId/getTopRatedStudentInCourse", requireCourseRole("student", "instructor"), async (req, res) => {
   try {
       const courseId = req.params.courseId;
    
@@ -884,6 +996,16 @@ app.get("/course/:courseId/getTopRatedStudentInCourse", async (req, res) => {
 
 
 
+
+// Last resort: never show error details to visitors.
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.code === 'LIMIT_FILE_SIZE') {
+    return res.status(400).send("The file is too large. The limit is 10 MB.");
+  }
+  console.error("Unhandled error:", error);
+  res.status(error.status || 500).send("Something went wrong.");
+});
 
 app.listen(Port, () => {
   console.log(`Server started on port ${Port}`);

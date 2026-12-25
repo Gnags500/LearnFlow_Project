@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><%= course.Course_ID %> - <%= course.Course_Title %> Details</title>
+    <title><%= course.course_id %> - <%= course.course_title %> Details</title>
     <!-- Add any necessary CSS links or stylesheets -->
     <style>
         body {
@@ -50,7 +50,7 @@
 </head>
 <body>
     <div class="container">
-        <h1><%= course.Course_Title %> Details</h1>
+        <h1><%= course.course_title %> Details</h1>
         <p><strong>Description:</strong> <%= course.description %></p>
         <p><strong>Offering Date:</strong> <%= course.offering_date ? course.offering_date.toDateString() : 'Not specified' %></p>
         <p><strong>Course Point:</strong> <%= course.course_point %></p>
@@ -69,7 +69,7 @@
             <!-- Display enrollment option -->
             <div class="enroll-box">
                 <form action="/enroll" method="POST">
-                    <input type="hidden" name="courseId" value="<%= course.Course_ID %>">
+                    <input type="hidden" name="courseId" value="<%= course.course_id %>">
                     <button class="enroll-button" type="submit">Enroll</button>
                 </form>
             </div>
