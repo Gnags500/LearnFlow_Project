@@ -24,7 +24,7 @@ async function migrate() {
     }
 
     await client.query("COMMIT");
-    console.log(`Done on ${process.env.DB_HOST}: ${updated} hashed, ${users.length - updated} already hashed.`);
+    console.log(`Done: ${updated} hashed, ${users.length - updated} already hashed.`);
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
